@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Görüntülü Sohbet v2.0</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; text-align: center; background: #1a1a1a; color: white; margin: 0; padding: 20px; }
+        #video-grid { display: flex; justify-content: center; gap: 20px; flex-wrap: wrap; margin-top: 20px; }
+        video { width: 320px; height: 240px; background: #000; border-radius: 12px; border: 2px solid #444; object-fit: cover; }
+        #chat-section { display:none; max-width: 500px; margin: 20px auto; background: #fff; color: #333; padding: 15px; border-radius: 10px; }
+        #messages { height: 100px; overflow-y: auto; border-bottom: 1px solid #ddd; margin-bottom: 10px; text-align: left; font-size: 14px; }
+        .btn { padding: 12px 25px; font-size: 16px; border: none; border-radius: 8px; cursor: pointer; color: white; margin: 5px; }
+        #next-btn { background: #f39c12; display: none; }
+    </style>
+</head>
+<body>
+    <h1>Live Video Chat</h1>
+    
+    <div id="selection">
+        <button class="btn" onclick="initApp('erkek')" style="background: #3498db;">ERKEĞİM</button>
+        <button class="btn" onclick="initApp('kadin')" style="background: #e91e63;">KADINIM</button>
+    </div>
+
+    <h3 id="status">Cinsiyet seçerek başlayın</h3>
+    <button id="next-btn" class="btn" onclick="nextUser()">SIRADAKİ (NEXT)</button>
+
+    <div id="video-grid">
+        <div><p>Siz</p><video id="localVideo" autoplay muted playsinline></video></div>
+        <div><p>Eşiniz</p><video id="remoteVideo" autoplay playsinline></video></div>
+    </div>
+
+    <div id="chat-section">
+        <div id="messages"></div>
+        <input id="message-input" type="text" placeholder="Mesaj..." style="width:60%;">
+        <button onclick="sendMessage()">GÖNDER</button>
+    </div>
+
+    <script>
+        var socket = io();
+        var currentRoom = "";
+        var localStream;
+        var pc;
+        var myGender = "";
+        const config = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+        async function initApp(gender) {
+            myGender = gender;
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({video: true, audio: true});
+                document.getElementById('localVideo').srcObject = localStream;
+                socket.emit('join_queue', {gender: gender});
+                document.getElementById('selection').style.display = 'none';
+            } catch (e) { alert("Kameraya erişilemedi."); }
+        }
+
+        socket.on('matched', async (data) => {
+            currentRoom = data.room;
+            document.getElementById('status').innerText = data.msg;
+            document.getElementById('chat-section').style.display = 'block';
+            document.getElementById('next-btn').style.display = 'inline-block';
+            
+            setupWebRTC();
+            if (data.role === 'caller') {
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                socket.emit('video_signal', { room: currentRoom, desc: offer });
+            }
+        });
+
+        function setupWebRTC() {
+            if (pc) pc.close();
+            pc = new RTCPeerConnection(config);
+            localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+            pc.onicecandidate = (e) => { if (e.candidate) socket.emit('video_signal', { room: currentRoom, candidate: e.candidate }); };
+            pc.ontrack = (e) => { document.getElementById('remoteVideo').srcObject = e.streams[0]; };
+        }
+
+        function nextUser() {
+            socket.emit('next_user', { room: currentRoom });
+            resetState();
+            socket.emit('join_queue', { gender: myGender });
+        }
+
+        socket.on('partner_left', () => {
+            alert("Eşiniz ayrıldı, yeni birine bağlanılıyor...");
+            resetState();
+            socket.emit('join_queue', { gender: myGender });
+        });
+
+        function resetState() {
+            if (pc) pc.close();
+            pc = null;
+            document.getElementById('remoteVideo').srcObject = null;
+            document.getElementById('messages').innerHTML = "";
+            document.getElementById('status').innerText = "Yeni eş aranıyor...";
+        }
+
+        socket.on('video_signal', async (data) => {
+            if (!pc) setupWebRTC();
+            if (data.desc) {
+                await pc.setRemoteDescription(new RTCSessionDescription(data.desc));
+                if (data.desc.type === 'offer') {
+                    const answer = await pc.createAnswer();
+                    await pc.setLocalDescription(answer);
+                    socket.emit('video_signal', { room: currentRoom, desc: answer });
+                }
+            } else if (data.candidate) {
+                try { await pc.addIceCandidate(new RTCIceCandidate(data.candidate)); } catch(e){}
+            }
+        });
+
+        function sendMessage() {
+            var input = document.getElementById('message-input');
+            if(input.value != "") {
+                socket.emit('send_message', {room: currentRoom, message: input.value});
+                input.value = "";
+            }
+        }
+
+        socket.on('receive_message', data => {
+            var m = document.createElement('div');
+            m.innerText = (data.sender === socket.id ? "Siz: " : "Eşiniz: ") + data.msg;
+            document.getElementById('messages').appendChild(m);
+        });
+    </script>
+</body>
+</html>
